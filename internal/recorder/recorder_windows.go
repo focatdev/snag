@@ -604,7 +604,6 @@ func (r *Recorder) Save(seconds int) (SaveResult, error) {
 	}
 	res := SaveResult{Path: out, Game: name, Marks: info.Marks, Tracks: kept, Encoder: codec}
 	if merging {
-		os.Remove(prev.path)
 		res.Replaced = prev.path
 	}
 	r.mu.Lock()

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,7 @@ type Core struct {
 	media   *mediaserver.Server
 
 	mu         sync.Mutex
+	saveClipMu sync.Mutex
 	win        *application.WebviewWindow
 	tray       *application.SystemTray
 	trayToggle *application.MenuItem
@@ -99,7 +101,7 @@ func newCore(dataDir string) (*Core, error) {
 	return c, nil
 }
 
-func (c *Core) resolveMedia(kind, id string) (string, bool) {
+func (c *Core) resolveMedia(ctx context.Context, kind, id string) (string, bool) {
 	switch kind {
 	case "clip":
 		if cl, ok := c.lib.Get(id); ok {
@@ -109,6 +111,20 @@ func (c *Core) resolveMedia(kind, id string) (string, bool) {
 		return c.lib.ThumbPath(id), true
 	case "sprite":
 		return c.lib.SpritePath(id), true
+	case "track":
+		clip, n, ok := strings.Cut(id, ".")
+		i, err := strconv.Atoi(n)
+		if !ok || err != nil {
+			return "", false
+		}
+		path, err := c.lib.TrackAudio(ctx, clip, i)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				slog.Warn("track audio", "clip", clip, "track", i, "err", err)
+			}
+			return "", false
+		}
+		return path, true
 	case "job":
 		for _, j := range c.jobs.List() {
 			if j.ID == id && j.Output != "" {
@@ -346,8 +362,16 @@ func (c *Core) saveShort() { c.saveClip(c.store.Get().ShortSeconds) }
 
 func (c *Core) saveClip(seconds int) {
 	s := c.store.Get()
+	if !c.saveClipMu.TryLock() {
+		const msg = "a clip is already being saved"
+		playCue(s, "error")
+		c.toast("error", msg)
+		c.overlay(winapi.ToastError, "Clip not saved", msg)
+		return
+	}
 	res, err := c.rec.Save(seconds)
 	if err != nil {
+		c.saveClipMu.Unlock()
 		playCue(s, "error")
 		msg := err.Error()
 		if errors.Is(err, tsbuf.ErrEmpty) {
@@ -359,12 +383,24 @@ func (c *Core) saveClip(seconds int) {
 	}
 	playCue(s, "save")
 	var clip library.Clip
-	if prev, ok := c.lib.FindByPath(res.Replaced); res.Replaced != "" && ok {
+	prev, replacing := c.lib.FindByPath(res.Replaced)
+	var resumeTrackAudio func()
+	if res.Replaced != "" {
+		if replacing {
+			resumeTrackAudio = c.lib.PauseTrackAudio(prev.ID)
+		}
+		os.Remove(res.Replaced)
+	}
+	if res.Replaced != "" && replacing {
 		clip, _ = c.lib.ReplaceFile(prev.ID, res.Path)
 		clip, _ = c.lib.Edit(prev.ID, func(cl *library.Clip) { cl.Markers, cl.Tracks, cl.CreatedAt = res.Marks, res.Tracks, time.Now() })
 	} else {
 		clip = c.lib.Add(library.NewClip{Path: res.Path, Game: res.Game, Markers: res.Marks, Tracks: res.Tracks})
 	}
+	if resumeTrackAudio != nil {
+		resumeTrackAudio()
+	}
+	c.saveClipMu.Unlock()
 	c.queueAI(clip.ID)
 	if s.CatboxAutoUpload {
 		c.overlayProgress("Clip saved", "Uploading", 0)

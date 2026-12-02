@@ -149,7 +149,7 @@ frontend/                      React, Tailwind, Radix, Phosphor icons
 - Windows 10 and 11 only for now. Linux and macOS are planned.
 - Snag records a whole display. Proper window capture needs Windows Graphics Capture, which isn't in yet.
 - Discord on its own track needs Windows 11.
-- The editor plays the first audio track. Track mutes apply to exports.
+- The editor previews track mute and volume settings. If track preview fails, playback falls back to the first track.
 - Motion blur blends frames, so it's much stronger on 120 or 144 fps recordings.
 - Trims without re-encoding snap to the nearest keyframe, about a second.
 

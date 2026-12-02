@@ -97,7 +97,7 @@ export async function boot() {
   on<{ kind: "info" | "success" | "error"; message: string }>("toast", (t) => s.toast(t.kind, t.message));
 }
 
-export function mediaUrl(kind: "clip" | "thumb" | "sprite" | "job", id: string, bust?: string | number) {
+export function mediaUrl(kind: "clip" | "thumb" | "sprite" | "job" | "track", id: string, bust?: string | number) {
   const m = useStore.getState().boot?.media;
   if (!m || !m.base) return "";
   return `${m.base}/m/${kind}/${id}?t=${m.token}${bust !== undefined ? `&v=${bust}` : ""}`;

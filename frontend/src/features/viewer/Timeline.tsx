@@ -161,7 +161,7 @@ export function Timeline({
                   <P.Portal>
                     <P.Content side="right" sideOffset={8} className="anim-pop z-50 w-[220px] rounded-[8px] border border-line bg-raised p-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
                       <div className="mb-2 flex justify-between text-xs">
-                        <span className="text-muted">{name} volume in export</span>
+                        <span className="text-muted">{name} volume</span>
                         <span>{Math.round(m.volume * 100)}%</span>
                       </div>
                       <Slider min={0} max={2} step={0.05} value={[m.volume]} onValueChange={([v]) => setTrack(i, { volume: v })} />
