@@ -84,3 +84,15 @@ func argAfter(a []string, flag string) string {
 	}
 	return ""
 }
+
+func TestBuildArgsInputQueue(t *testing.T) {
+	s := captureSpec{Pipeline: pipeGPU, Encoder: "h264_amf", SrcW: 1920, SrcH: 1080, OutW: 1920, OutH: 1080, FPS: 60,
+		Audio: []audioInput{{PipeName: `\.\pipe\x`, SampleFmt: "f32le", SampleRate: 48000, Channels: 2}}}
+	for _, q := range []bool{true, false} {
+		s.InputQueue = q
+		a := strings.Join(buildArgs(s), " ")
+		if got := strings.Contains(a, "-thread_queue_size 4096 -f f32le"); got != q {
+			t.Errorf("InputQueue=%v: %s", q, a)
+		}
+	}
+}

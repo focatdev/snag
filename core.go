@@ -158,7 +158,7 @@ func (c *Core) Features() ffmpeg.Features {
 }
 
 // bump when Features gains a field, old caches would read it as false
-const probeSchema = 2
+const probeSchema = 3
 
 type toolCache struct {
 	FFmpeg   string           `json:"ffmpeg"`

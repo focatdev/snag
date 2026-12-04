@@ -433,6 +433,7 @@ type Features struct {
 	ScaleCUDA   bool `json:"scaleCuda"`
 	GfxCapture  bool `json:"gfxcapture"`
 	LibWebP     bool `json:"libwebp"`
+	InputQueue  bool `json:"inputQueue"`
 	Initialised bool `json:"initialised"`
 }
 
@@ -447,6 +448,10 @@ func DetectFeatures(ctx context.Context, bin string) Features {
 	}
 	if out, err := Output(ctx, bin, "-hide_banner", "-devices"); err == nil {
 		f.GDIGrab = strings.Contains(string(out), "gdigrab")
+	}
+	// 9.1 dropped -thread_queue_size as an input option
+	if out, err := Output(ctx, bin, "-hide_banner", "-h", "full"); err == nil {
+		f.InputQueue = strings.Contains(string(out), "queued packets from the demuxer")
 	}
 	return f
 }

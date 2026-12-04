@@ -301,6 +301,7 @@ func (r *Recorder) run(ctx context.Context) (bool, error) {
 		Encoder: enc, Monitor: s.Monitor, MonLeft: left, MonTop: top, MonHandle: m.Handle,
 		SrcW: srcW, SrcH: srcH, OutW: outW, OutH: outH,
 		FPS: s.FPS, Kbps: s.BitrateKbps(outW, outH), Cursor: s.DrawCursor,
+		InputQueue: r.d.Features().InputQueue,
 	}
 	r.ring.SetMaxDuration(time.Duration(s.BufferSeconds) * time.Second)
 	if s.BufferOnDisk {

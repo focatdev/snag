@@ -39,6 +39,7 @@ type captureSpec struct {
 	FPS        int
 	Kbps       int
 	Cursor     bool
+	InputQueue bool
 	Audio      []audioInput
 }
 
@@ -119,7 +120,10 @@ func buildArgs(s captureSpec) []string {
 		a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=%s:dup_frames=1", s.Monitor, fps, cursor))
 	}
 	for _, in := range s.Audio {
-		a = append(a, "-thread_queue_size", "4096", "-f", in.SampleFmt, "-ar", strconv.Itoa(in.SampleRate),
+		if s.InputQueue {
+			a = append(a, "-thread_queue_size", "4096")
+		}
+		a = append(a, "-f", in.SampleFmt, "-ar", strconv.Itoa(in.SampleRate),
 			"-ac", strconv.Itoa(in.Channels), "-i", in.PipeName)
 	}
 
