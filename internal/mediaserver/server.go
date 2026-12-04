@@ -1,6 +1,7 @@
 package mediaserver
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -11,7 +12,7 @@ import (
 	"time"
 )
 
-type Resolver func(kind, id string) (string, bool)
+type Resolver func(ctx context.Context, kind, id string) (string, bool)
 
 // webview2 can't seek big files without range requests
 type Server struct {
@@ -36,7 +37,7 @@ func Start(resolve Resolver) (*Server, error) {
 			return
 		}
 		kind, id := r.PathValue("kind"), r.PathValue("id")
-		path, ok := resolve(kind, strings.TrimSuffix(id, ".jpg"))
+		path, ok := resolve(r.Context(), kind, strings.TrimSuffix(id, ".jpg"))
 		if !ok {
 			http.NotFound(w, r)
 			return

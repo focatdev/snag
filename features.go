@@ -58,29 +58,34 @@ func moveFile(from, to string) error {
 	return os.Remove(from)
 }
 
-func (c *Core) jobDone(j jobs.Job) {
+func (c *Core) jobDone(j jobs.Job) error {
 	s := c.store.Get()
 	switch j.Kind {
 	case "export":
 		orig, ok := c.lib.Get(j.ClipID)
 		if j.Replace && ok {
+			resumeTrackAudio := c.lib.PauseTrackAudio(orig.ID)
+			defer resumeTrackAudio()
 			dest := strings.TrimSuffix(orig.Path, filepath.Ext(orig.Path)) + ".mp4"
 			if err := winapi.Recycle(orig.Path); err != nil {
 				c.toast("error", "Could not replace the original: "+err.Error())
-				return
+				return err
 			}
 			if err := moveFile(j.Output, dest); err != nil {
 				c.toast("error", "Trimmed copy kept in Exports: "+err.Error())
 				c.lib.Add(library.NewClip{Path: j.Output, Game: orig.Game, Export: true, Folder: orig.Folder})
-				return
+				return err
 			}
 			c.lib.ReplaceFile(orig.ID, dest)
 			c.lib.Edit(orig.ID, func(cl *library.Clip) { cl.Markers = nil })
 			c.toast("success", fmt.Sprintf("Original replaced, %s smaller", humanBytes(orig.Size-j.Size)))
-			return
+			return nil
 		}
 		// exports land next to their source clip
 		c.lib.Add(library.NewClip{Path: j.Output, Game: orig.Game, Export: true, Folder: orig.Folder})
+		if j.Replace {
+			return errors.New("original clip no longer exists")
+		}
 		if s.CopyExports {
 			if err := winapi.CopyFiles(j.Output); err == nil {
 				c.toast("success", "Export copied, ready to paste")
@@ -98,18 +103,19 @@ func (c *Core) jobDone(j jobs.Job) {
 		st, err := os.Stat(j.Output)
 		if !ok || err != nil {
 			os.Remove(j.Output)
-			return
+			return nil
 		}
 		// not worth a re-encode
 		if float64(st.Size()) > float64(orig.Size)*0.9 {
 			os.Remove(j.Output)
 			c.lib.Edit(orig.ID, func(cl *library.Clip) { cl.Shrunk = true })
-			return
+			return nil
 		}
+		defer c.lib.PauseTrackAudio(orig.ID)()
 		if err := os.Rename(j.Output, orig.Path); err != nil {
 			os.Remove(j.Output)
 			c.toast("error", "Could not shrink "+orig.Title+": "+err.Error())
-			return
+			return nil
 		}
 		c.lib.ReplaceFile(orig.ID, orig.Path)
 		c.lib.Edit(orig.ID, func(cl *library.Clip) {
@@ -119,6 +125,7 @@ func (c *Core) jobDone(j jobs.Job) {
 			}
 		})
 	}
+	return nil
 }
 
 func humanBytes(n int64) string {
@@ -430,6 +437,7 @@ func (c *Core) repairClip(id string) (library.Clip, error) {
 		os.Remove(tmp)
 		return library.Clip{}, err
 	}
+	defer c.lib.PauseTrackAudio(id)()
 	// webview can hold the file briefly after src is cleared
 	for i := 0; ; i++ {
 		if err = os.Rename(tmp, cl.Path); err == nil || i == 20 {

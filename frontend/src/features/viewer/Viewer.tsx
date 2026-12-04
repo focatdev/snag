@@ -12,6 +12,7 @@ import { api, type TrackMix } from "@/lib/api";
 import { mockThumb } from "@/lib/mock";
 import { bytes, cn, fullDate, resLabel, timecode } from "@/lib/format";
 import { mediaUrl, useStore } from "@/lib/store";
+import { useTrackMix } from "./useTrackMix";
 import { copyClip } from "@/components/ClipCard";
 import { folderMenu } from "@/features/library/Folders";
 import { ExportPanel, defaultDraft, needsEncode, type Draft } from "./ExportPanel";
@@ -96,14 +97,63 @@ export function Viewer({ id }: { id: string }) {
 
   const fps = clip?.fps || 60;
   const lastJob = lastExport ? jobs.find((j) => j.id === lastExport) : undefined;
+  const completedReplace = lastJob?.replace && lastJob.status === "done" ? lastJob.id : "";
+  const [refreshedReplace, setRefreshedReplace] = useState("");
+  useEffect(() => {
+    if (!completedReplace) return;
+    let active = true;
+    const reattach = () => {
+      if (active) setRefreshedReplace(completedReplace);
+    };
+    void useStore.getState().refreshClips().then(reattach, reattach);
+    return () => {
+      active = false;
+    };
+  }, [completedReplace]);
+
   // release the file so the backend can replace it
-  const detached = !!lastJob?.replace && (lastJob.status === "running" || lastJob.status === "queued");
+  const detached =
+    !!lastJob?.replace &&
+    (lastJob.status === "running" || lastJob.status === "queued" || (!!completedReplace && refreshedReplace !== completedReplace));
   const [repairing, setRepairing] = useState(false);
   const [reloads, setReloads] = useState(0);
   const repairTried = useRef(false);
   const resumeAt = useRef<number | null>(null);
   const base = clip && !detached && !repairing ? mediaUrl("clip", clip.id, clip.size) : "";
   const src = base && reloads ? `${base}&r=${reloads}` : base;
+  const trackCount = clip?.tracks?.length ?? 0;
+  const needTrackMix = trackCount > 1 || (trackCount === 1 && mix.some((m) => !m.muted && m.volume > 1));
+  const [trackRetry, setTrackRetry] = useState(0);
+  const [failedTrackAttempt, setFailedTrackAttempt] = useState("");
+  const trackAttempt = `${src}:${trackRetry}`;
+  const onTrackFallback = useCallback(() => {
+    setFailedTrackAttempt(trackAttempt);
+    if (trackCount > 1) toast("info", "Track preview unavailable, playing first track only");
+  }, [trackAttempt, trackCount, toast]);
+  const trackMix = useTrackMix(videoEl, {
+    clipId: src && clip ? clip.id : "",
+    tracks: needTrackMix ? trackCount : 0,
+    bust: `${clip?.size ?? 0}-${reloads}-${trackRetry}`,
+    mix,
+    mixAudio: draft.mixAudio,
+    volume,
+    muted,
+    onFallback: onTrackFallback,
+  });
+
+  const mixKey = useRef("");
+  const lastReplaceId = useRef("");
+  useEffect(() => {
+    if (lastJob?.replace && lastJob.status === "done") {
+      lastReplaceId.current = lastJob.id;
+    }
+    const key = clip ? `${clip.id}:${lastReplaceId.current}` : "";
+    const sameFile = mixKey.current === "" || mixKey.current === key;
+    mixKey.current = key;
+    setMix((prev) =>
+      Array.from({ length: trackCount }, (_, i) => (sameFile && prev.find((x) => x.index === i)) || { index: i, volume: 1, muted: false }),
+    );
+  }, [clip?.id, lastJob?.id, lastJob?.replace, lastJob?.status, trackCount]);
 
   useEffect(() => {
     if (clip && clip.duration && duration === 0) {
@@ -163,10 +213,12 @@ export function Viewer({ id }: { id: string }) {
 
   useEffect(() => {
     if (video.current) {
-      video.current.volume = volume;
-      video.current.muted = muted;
+      const m0 = mix[0];
+      video.current.volume = Math.min(1, volume * (m0 ? m0.volume : 1));
+      // the track mix plays the audio once it's loaded
+      video.current.muted = muted || trackMix || !!m0?.muted;
     }
-  }, [volume, muted]);
+  }, [volume, muted, trackMix, mix]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -510,6 +562,11 @@ export function Viewer({ id }: { id: string }) {
                 <Repeat size={15} weight={loop ? "bold" : "regular"} />
               </Button>
             </Tip>
+            {src && needTrackMix && !trackMix && failedTrackAttempt === trackAttempt && (
+              <Button variant="ghost" size="sm" onClick={() => setTrackRetry((n) => n + 1)}>
+                Retry track preview
+              </Button>
+            )}
             <Button variant="ghost" size="icon-sm" aria-label={muted ? "Unmute" : "Mute"} onClick={() => setMuted(!muted)}>
               {muted || volume === 0 ? <SpeakerSlash size={15} /> : <SpeakerHigh size={15} />}
             </Button>

@@ -83,7 +83,7 @@ type Deps struct {
 	OutDir   func() string
 	TmpDir   string
 	OnChange func([]Job)
-	OnDone   func(Job)
+	OnDone   func(Job) error
 }
 
 type Manager struct {
@@ -285,6 +285,19 @@ func (m *Manager) worker() {
 			}
 		}
 		done := *j
+		if done.Replace && done.Status == "done" && m.d.OnDone != nil {
+			j.Status = "running"
+			m.mu.Unlock()
+			err := m.d.OnDone(done)
+			m.mu.Lock()
+			j.Status = "done"
+			if err != nil {
+				j.Status, j.Error = "failed", err.Error()
+			}
+			m.mu.Unlock()
+			m.emit(true)
+			continue
+		}
 		m.mu.Unlock()
 		m.emit(true)
 		if done.Status == "done" && m.d.OnDone != nil {

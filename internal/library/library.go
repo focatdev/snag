@@ -52,6 +52,16 @@ type Clip struct {
 	Folder     string    `json:"folder,omitempty"`
 }
 
+type trackJob struct {
+	done    chan struct{}
+	err     error
+	refs    int
+	cancel  context.CancelFunc
+	srcPath string
+	srcSize int64
+	srcMod  time.Time
+}
+
 type Library struct {
 	mu          sync.Mutex
 	dataDir     string
@@ -63,6 +73,9 @@ type Library struct {
 	onChange    func()
 	work        chan string
 	saveT       *time.Timer
+	trackMu     sync.Mutex
+	trackJobs   map[string]*trackJob
+	trackPaused map[string]int
 }
 
 func Open(dataDir string, tools func() ffmpeg.Tools, onChange func()) *Library {
@@ -95,6 +108,10 @@ func (l *Library) ThumbPath(id string) string  { return filepath.Join(l.ThumbDir
 func (l *Library) SpritePath(id string) string { return filepath.Join(l.ThumbDir(), id+"_sprite.jpg") }
 func (l *Library) wavePath(id string, track int) string {
 	return filepath.Join(l.ThumbDir(), fmt.Sprintf("%s_wave%d.bin", id, track))
+}
+
+func (l *Library) trackPath(id string, track int) string {
+	return filepath.Join(l.ThumbDir(), fmt.Sprintf("%s_track%d.flac", id, track))
 }
 
 func newID() string {
@@ -336,10 +353,19 @@ func (l *Library) dropFiles(id string) {
 	for i := 0; i < 4; i++ {
 		os.Remove(l.wavePath(id, i))
 	}
+	for _, pat := range []string{"_track*.flac", "_track*.flac.tmp"} {
+		matches, _ := filepath.Glob(filepath.Join(l.ThumbDir(), id+pat))
+		for _, p := range matches {
+			os.Remove(p)
+		}
+	}
 }
 
 // recycle bin, not delete
 func (l *Library) Delete(ids []string) error {
+	for _, id := range ids {
+		defer l.PauseTrackAudio(id)()
+	}
 	l.mu.Lock()
 	var paths []string
 	for _, id := range ids {
@@ -511,7 +537,22 @@ func (l *Library) Prune(budget int64, keepFolders bool) int {
 		if c.Favorite || keepFolders && c.Folder != "" {
 			continue
 		}
-		if err := os.Remove(c.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		l.trackMu.Lock()
+		if l.trackJobs[c.ID] != nil {
+			id := c.ID
+			l.trackMu.Unlock()
+			l.mu.Unlock()
+
+			if removed > 0 {
+				l.changed()
+			}
+			resume := l.PauseTrackAudio(id)
+			defer resume()
+			return removed + l.Prune(budget, keepFolders)
+		}
+		err := os.Remove(c.Path)
+		l.trackMu.Unlock()
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		total -= c.Size
@@ -524,6 +565,189 @@ func (l *Library) Prune(budget int64, keepFolders bool) int {
 		l.changed()
 	}
 	return removed
+}
+
+func (l *Library) PauseTrackAudio(id string) func() {
+	l.trackMu.Lock()
+	if l.trackPaused == nil {
+		l.trackPaused = make(map[string]int)
+	}
+	l.trackPaused[id]++
+	job := l.trackJobs[id]
+	if job != nil {
+		job.cancel()
+	}
+	l.trackMu.Unlock()
+
+	if job != nil {
+		<-job.done
+	}
+
+	return func() {
+		l.trackMu.Lock()
+		if l.trackPaused[id] <= 1 {
+			delete(l.trackPaused, id)
+		} else {
+			l.trackPaused[id]--
+		}
+		l.trackMu.Unlock()
+	}
+}
+
+// one audio track on the clip's timeline, for the player: <video> only plays the first track.
+// flac so nothing is lost again, padded from zero so it lines up with the video
+func (l *Library) TrackAudio(ctx context.Context, id string, track int) (string, error) {
+	for {
+		c, ok := l.Get(id)
+		if !ok {
+			return "", errors.New("clip not found")
+		}
+		n := len(c.Tracks)
+		if track < 0 || track >= n {
+			return "", errors.New("no such track")
+		}
+		src, err := os.Stat(c.Path)
+		if err != nil {
+			return "", err
+		}
+
+		l.trackMu.Lock()
+		if l.trackPaused[id] > 0 {
+			l.trackMu.Unlock()
+			return "", context.Canceled
+		}
+		job := l.trackJobs[id]
+		if job != nil && (job.refs == 0 || job.srcPath != c.Path || job.srcSize != src.Size() || !job.srcMod.Equal(src.ModTime())) {
+			job.cancel()
+			l.trackMu.Unlock()
+			select {
+			case <-job.done:
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		if job == nil {
+			fresh := true
+			for i := 0; i < n; i++ {
+				if st, err := os.Stat(l.trackPath(id, i)); err != nil || st.ModTime().Before(src.ModTime()) {
+					fresh = false
+					break
+				}
+			}
+			if fresh {
+				l.trackMu.Unlock()
+				return l.trackPath(id, track), nil
+			}
+			if l.trackJobs == nil {
+				l.trackJobs = map[string]*trackJob{}
+			}
+			jobCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			job = &trackJob{
+				done:    make(chan struct{}),
+				refs:    1,
+				cancel:  cancel,
+				srcPath: c.Path,
+				srcSize: src.Size(),
+				srcMod:  src.ModTime(),
+			}
+			l.trackJobs[id] = job
+			go l.extractTracks(jobCtx, job, id, c.Path, src, n)
+		} else {
+			job.refs++
+		}
+		l.trackMu.Unlock()
+
+		select {
+		case <-job.done:
+			l.trackMu.Lock()
+			job.refs--
+			l.trackMu.Unlock()
+			if job.err != nil {
+				return "", job.err
+			}
+			return l.trackPath(id, track), nil
+		case <-ctx.Done():
+			l.trackMu.Lock()
+			job.refs--
+			if job.refs == 0 {
+				job.cancel()
+			}
+			l.trackMu.Unlock()
+			return "", ctx.Err()
+		}
+	}
+}
+
+func (l *Library) extractTracks(ctx context.Context, job *trackJob, id, srcPath string, src os.FileInfo, n int) {
+	defer func() {
+		job.cancel()
+		l.trackMu.Lock()
+		if l.trackJobs[id] == job {
+			delete(l.trackJobs, id)
+		}
+		close(job.done)
+		l.trackMu.Unlock()
+	}()
+
+	if err := os.MkdirAll(l.ThumbDir(), 0o755); err != nil {
+		job.err = err
+		return
+	}
+
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", srcPath}
+	tmps := make([]string, n)
+	for i := 0; i < n; i++ {
+		tmps[i] = l.trackPath(id, i) + ".tmp"
+		args = append(args, "-map", fmt.Sprintf("0:a:%d", i), "-af", "aresample=async=1:first_pts=0", "-c:a", "flac", "-f", "flac", tmps[i])
+	}
+	cleanup := func() {
+		for _, p := range tmps {
+			os.Remove(p)
+		}
+	}
+
+	if err := ffmpeg.Run(ctx, l.tools().FFmpeg, args...); err != nil {
+		cleanup()
+		job.err = err
+		return
+	}
+	if ctx.Err() != nil {
+		cleanup()
+		job.err = ctx.Err()
+		return
+	}
+
+	cur, ok := l.Get(id)
+	curSt, statErr := os.Stat(srcPath)
+	if !ok || cur.Path != srcPath || statErr != nil || curSt.Size() != src.Size() || !curSt.ModTime().Equal(src.ModTime()) {
+		cleanup()
+		job.err = errors.New("clip changed")
+		return
+	}
+
+	l.trackMu.Lock()
+	for i, tmp := range tmps {
+		if err := os.Rename(tmp, l.trackPath(id, i)); err != nil {
+			l.trackMu.Unlock()
+			cleanup()
+			job.err = err
+			return
+		}
+	}
+	l.evictTracks(id)
+	l.trackMu.Unlock()
+}
+
+func (l *Library) evictTracks(keepID string) {
+	matches, _ := filepath.Glob(filepath.Join(l.ThumbDir(), "*_track*.flac"))
+	for _, p := range matches {
+		cid, _, ok := strings.Cut(filepath.Base(p), "_track")
+		if !ok || cid == keepID || l.trackJobs[cid] != nil {
+			continue
+		}
+		os.Remove(p)
+	}
 }
 
 // decoding audio per open is slow
