@@ -537,22 +537,8 @@ func (l *Library) Prune(budget int64, keepFolders bool) int {
 		if c.Favorite || keepFolders && c.Folder != "" {
 			continue
 		}
-		l.trackMu.Lock()
-		if l.trackJobs[c.ID] != nil {
-			id := c.ID
-			l.trackMu.Unlock()
-			l.mu.Unlock()
-
-			if removed > 0 {
-				l.changed()
-			}
-			resume := l.PauseTrackAudio(id)
-			defer resume()
-			return removed + l.Prune(budget, keepFolders)
-		}
-		err := os.Remove(c.Path)
-		l.trackMu.Unlock()
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// a clip being read for track preview fails to delete and gets pruned next time
+		if err := os.Remove(c.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		total -= c.Size
