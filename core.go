@@ -370,6 +370,7 @@ func (c *Core) saveShort() { c.saveClip(c.store.Get().ShortSeconds) }
 
 func (c *Core) saveClip(seconds int) {
 	s := c.store.Get()
+	// the recorder frees its lock before the old merged file is removed and swapped in the library
 	if !c.saveClipMu.TryLock() {
 		const msg = "a clip is already being saved"
 		playCue(s, "error")
