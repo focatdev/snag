@@ -94,7 +94,10 @@ export function useTrackMix(video: HTMLVideoElement | null, { clipId, tracks, bu
         if (stop || pastEnd) {
           if (!a.paused) a.pause();
         } else {
-          if (seek || a.ended || Math.abs(a.currentTime - video.currentTime) > 0.06) a.currentTime = video.currentTime;
+          const off = a.currentTime - video.currentTime;
+          // seeking an audio element clicks, so small drift is pulled back by speed instead
+          if (seek || a.ended || Math.abs(off) > 0.3) a.currentTime = video.currentTime;
+          else if (Math.abs(off) > 0.03) a.playbackRate = video.playbackRate * (off > 0 ? 0.97 : 1.03);
           if (a.paused) {
             ctx.resume().catch(fail);
             a.play().catch((err) => {
