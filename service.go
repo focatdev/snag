@@ -198,7 +198,7 @@ func (s *SnagService) CopyClip(id string) error {
 	if !ok {
 		return errors.New("clip not found")
 	}
-	return winapi.CopyFiles(c.Path)
+	return winapi.CopyFiles(s.c.shareCopy(context.Background(), c))
 }
 
 func (s *SnagService) CopyPath(path string) error { return winapi.CopyFiles(path) }

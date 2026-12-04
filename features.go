@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,6 +358,35 @@ func (c *Core) transcribeClip(id string) (library.Clip, error) {
 	return out, nil
 }
 
+// players and discord only play the first audio track, so shared copies get every track mixed into one
+func (c *Core) shareCopy(ctx context.Context, cl library.Clip) string {
+	if len(cl.Tracks) < 2 {
+		return cl.Path
+	}
+	dir := filepath.Join(c.dataDir, "tmp", "share")
+	if ents, err := os.ReadDir(dir); err == nil {
+		for _, e := range ents {
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+				os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	os.MkdirAll(dir, 0o755)
+	out := filepath.Join(dir, strings.TrimSuffix(filepath.Base(cl.Path), filepath.Ext(cl.Path))+".mp4")
+	ins := ""
+	for i := range cl.Tracks {
+		ins += fmt.Sprintf("[0:a:%d]", i)
+	}
+	err := ffmpeg.Run(ctx, c.Tools().FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", cl.Path,
+		"-filter_complex", fmt.Sprintf("%samix=inputs=%d:normalize=0:dropout_transition=0[a]", ins, len(cl.Tracks)),
+		"-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out)
+	if err != nil {
+		slog.Warn("mix tracks for sharing", "clip", cl.ID, "err", err)
+		return cl.Path
+	}
+	return out
+}
+
 func (c *Core) uploadClip(id, title string) (jobs.Job, error) {
 	s := c.store.Get()
 	cl, ok := c.lib.Get(id)
@@ -364,7 +394,7 @@ func (c *Core) uploadClip(id, title string) (jobs.Job, error) {
 		return jobs.Job{}, errors.New("clip not found")
 	}
 	hostName := "catbox"
-	var send func(ctx context.Context, progress func(done, total int64)) (upload.Result, error)
+	var send func(ctx context.Context, path string, progress func(done, total int64)) (upload.Result, error)
 	if s.Uploader == "" || s.Uploader == catboxID {
 		if cl.Size > upload.CatboxMax {
 			return jobs.Job{}, errors.New("over catbox's 200 MB limit, export a smaller copy first")
@@ -372,8 +402,8 @@ func (c *Core) uploadClip(id, title string) (jobs.Job, error) {
 		if strings.EqualFold(filepath.Ext(cl.Path), ".gif") && cl.Size > 20<<20 {
 			return jobs.Job{}, errors.New("catbox takes GIFs up to 20 MB, export it as MP4 instead")
 		}
-		send = func(ctx context.Context, progress func(done, total int64)) (upload.Result, error) {
-			u, err := upload.Catbox(ctx, cl.Path, s.CatboxUserhash, progress)
+		send = func(ctx context.Context, path string, progress func(done, total int64)) (upload.Result, error) {
+			u, err := upload.Catbox(ctx, path, s.CatboxUserhash, progress)
 			return upload.Result{URL: u}, err
 		}
 	} else {
@@ -382,8 +412,8 @@ func (c *Core) uploadClip(id, title string) (jobs.Job, error) {
 			return jobs.Job{}, err
 		}
 		hostName = u.Name
-		send = func(ctx context.Context, progress func(done, total int64)) (upload.Result, error) {
-			return u.Upload(ctx, cl.Path, progress)
+		send = func(ctx context.Context, path string, progress func(done, total int64)) (upload.Result, error) {
+			return u.Upload(ctx, path, progress)
 		}
 	}
 	if title == "" {
@@ -391,7 +421,7 @@ func (c *Core) uploadClip(id, title string) (jobs.Job, error) {
 	}
 	sub := "Uploading to " + hostName
 	return c.jobs.SubmitTask("upload", id, "Upload to "+hostName, func(ctx context.Context, progress func(float64)) (string, error) {
-		res, err := send(ctx, func(done, total int64) {
+		res, err := send(ctx, c.shareCopy(ctx, cl), func(done, total int64) {
 			p := float64(done) / float64(max(total, 1))
 			progress(p)
 			c.overlayProgress(title, sub, p)
